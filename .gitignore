@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual environment
+idealenv/
+venv/
+.env/
+
+# Logs
+*.log
+
+# Outputs
+*.csv
+
+# Runtime machine folders (keep structure only)
+machine1/*
+machine2/*
+machine3/*
+machine4/*
+
+# Keep input files only
+!machine1/municipality_sale_urls.txt
+!machine2/municipality_sale_urls.txt
+!machine3/municipality_sale_urls.txt
+!machine4/municipality_sale_urls.txt
+# OS
+.DS_Store
+Thumbs.db
