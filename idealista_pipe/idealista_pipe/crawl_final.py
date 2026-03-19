@@ -62,7 +62,7 @@ JITTER_LONG = (2.0, 5.0)
 
 # Block handling
 HARD_BLOCK_HIT = False
-COOLDOWN_RATE_LIMIT = (600, 1200)   # 10–20 minutes
+COOLDOWN_RATE_LIMIT = (3600, 7200)   # 1hr to 2hrs for hard blocks or if user fails to clear captcha properly
 COOLDOWN_AFTER_SOLVE = (20, 60)     # small cool-off after you solve captcha
 COOLDOWN_VARNISH = (86400, 172800)          # 1day to 2days
 CAPTCHA_REQUIRE_ENTER = True           # if False, it will just cooldown+retry
