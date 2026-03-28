@@ -47,7 +47,7 @@ PIPELINE = None
 MAX_MUNICIPALITIES = None
 MAX_PAGES_PER_MUNI = None
 
-# crawl2_0-style pacing knobs (you can tune)
+# pacing knobs (you can tune)
 SLEEP_AFTER_OPEN_MUNI = 4
 SLEEP_LISTING_PAGE = 3
 SLEEP_AFTER_OPEN_DETAIL = 3
@@ -62,10 +62,10 @@ JITTER_LONG = (2.0, 5.0)
 
 # Block handling
 HARD_BLOCK_HIT = False
-COOLDOWN_RATE_LIMIT = (3600, 7200)   # 1hr to 2hrs for hard blocks or if user fails to clear captcha properly
+COOLDOWN_RATE_LIMIT = (18000, 25200)   # 5 hours to 7 hours for hard blocks or if user fails to clear captcha properly
 COOLDOWN_AFTER_SOLVE = (20, 60)     # small cool-off after you solve captcha
 COOLDOWN_VARNISH = (86400, 172800)          # 1day to 2days
-CAPTCHA_REQUIRE_ENTER = True           # if False, it will just cooldown+retry
+CAPTCHA_REQUIRE_ENTER = False           # if False, it will just cooldown+retry
 
 # set per municipality (kept as globals like your working style)
 MUNICIPALITY = ""
@@ -183,46 +183,58 @@ def page_has_detail_markers(driver) -> bool:
     except Exception:
         return False
 
+def is_valid_listing(details: dict) -> bool:
+    """
+    Detect if scraped page is a real listing or blocked page.
+    """
+    # strongest signals
+    if details.get("price") or details.get("title"):
+        return True
+
+    # fallback: any meaningful field
+    if any([
+        details.get("surface"),
+        details.get("type"),
+        details.get("year"),
+        details.get("consumption"),
+        details.get("emissions"),
+    ]):
+        return True
+
+    return False
 
 def detect_block_reason(driver, context: str) -> str:
-    """
-    context: "listing" or "detail"
-    Returns: "", "captcha_or_rate_limit", "hard_block", "varnish"
-    """
     html = driver.page_source or ""
     low = html.lower()
     title = (driver.title or "").lower()
 
-    # ✅ If page already shows the expected markers, it is NOT blocked
+    # ALWAYS check hard block FIRST
+    if ("se ha detectado un uso indebido" in low) or ("el acceso se ha bloqueado" in low):
+        return "hard_block"
+
+    # VARNISH
+    if ("varnish" in low and "cache server" in low) or ("error 54113" in low):
+        return "varnish"
+
+    # Only then check normal markers
     if context == "listing" and page_has_listing_markers(driver):
         return ""
     if context == "detail" and page_has_detail_markers(driver):
         return ""
 
-    # --- HARD BLOCK (very specific phrases) ---
-    if ("se ha detectado un uso indebido" in low) or ("el acceso se ha bloqueado" in low):
-        return "hard_block"
-    
-    # VARNISH
-    if ("varnish" in low and "cache server" in low) or ("error 54113" in low) or ("unknown error" in low and "varnish" in low):
-        return "varnish"
-    
-    # --- CAPTCHA / RATE LIMIT (make it strict) ---
-    # Only trigger if there are strong phrases OR typical challenge page structure
+    # captcha / rate limit
     strong_phrases = (
         "vaya! parece que estamos" in low
         or "recibiendo muchas peticiones" in low
         or "muchas peticiones tuyas" in low
     )
 
-    # typical dd/cf minimal page
     dd_minimal = (
         title.strip() == "idealista.com"
         and len(html) < 6000
         and ("var dd" in low or "data-cfasync" in low)
     )
 
-    # common captcha widget hints (more specific than just "captcha")
     widget_hints = (
         "cf-turnstile" in low
         or "hcaptcha" in low
@@ -230,7 +242,7 @@ def detect_block_reason(driver, context: str) -> str:
     )
 
     if strong_phrases or dd_minimal or widget_hints:
-        return "captcha_or_rate_limit"
+        return "captcha"
 
     return ""
 
@@ -242,7 +254,7 @@ def reset_driver(driver):
     jitter(JITTER_LONG)
     return make_driver()
 
-def handle_block(driver, url: str, context: str) -> bool:
+
     """
     True = continue
     False = hard-block: caller should retry later (after cooldown)
@@ -254,10 +266,15 @@ def handle_block(driver, url: str, context: str) -> bool:
     print("\n🧩 BLOCK DETECTED")
     print(f"Reason: {reason}")
     print(f"URL: {url}")
+    #===============================================
+    # HARD BLOCK: long cooldown, then retry same URL
+    #===============================================
 
     if reason == "hard_block":
         cd = random.uniform(*COOLDOWN_RATE_LIMIT)
-        print(f"🚫 Hard block. Cooling down for {int(cd)}s (10–20 min)...")
+        print(f"🚫 Hard block. Cooling down for {int(cd)}s (5–7 HOURS)...")
+        print(" Tip1: If you keep getting hard-blocked for not solving the captcha, consider solving the captcha manually (if any) and then setting CAPTCHA_REQUIRE_ENTER=True to avoid auto cooldowns.")
+        print(" Tip2: If you are getting hard-blocked  frequently, consider switching to a different IP / network or using a residential proxy BUT FIRST stop the script from running!!!")
         time.sleep(cd)
         return False
     
@@ -267,9 +284,31 @@ def handle_block(driver, url: str, context: str) -> bool:
         time.sleep(cd)
         return False
 
-    # captcha / rate limit
-    print("Solve the captcha / verification in the opened Chrome window.")
-    input("Then press ENTER here to continue... ")
+    # =========================
+    # CAPTCHA → short cooldown
+    # =========================
+    if reason == "captcha":
+        if CAPTCHA_REQUIRE_ENTER:
+            print("Solve the captcha in browser.")
+            input("Press ENTER after solving...")
+
+        else:
+            print("🧩 CAPTCHA detected → auto cooldown")
+
+        cd = random.uniform(*COOLDOWN_AFTER_SOLVE)
+        print(f"⏳ Cooling down for {int(cd)}s...")
+        time.sleep(cd)
+
+        # re-check after cooldown
+        reason2 = detect_block_reason(driver, context)
+
+        if reason2 == "captcha":
+            print("⚠️ Still captcha → escalating to longer cooldown...")
+            cd = random.uniform(*COOLDOWN_RATE_LIMIT)
+            time.sleep(cd)
+            return False
+
+        return True
 
     # Give the browser a moment
     time.sleep(2)
@@ -300,6 +339,75 @@ def handle_block(driver, url: str, context: str) -> bool:
         print(f"✅ Cleared. Cooling down for {int(cd)}s...")
         time.sleep(cd)
         return True
+
+def handle_block(driver, url: str, context: str) -> bool:
+    """
+    True = continue
+    False = retry later (after cooldown + possible reset)
+    """
+    reason = detect_block_reason(driver, context)
+
+    if not reason:
+        return True
+
+    print("\n🧩 BLOCK DETECTED")
+    print(f"Reason: {reason}")
+    print(f"URL: {url}")
+
+    # ===============================================
+    # HARD BLOCK → long cooldown
+    # ===============================================
+    if reason == "hard_block":
+        cd = random.uniform(*COOLDOWN_RATE_LIMIT)
+        print(f"🚫 Hard block. Cooling down for {int(cd)}s (5–7 HOURS)...")
+        print("Tip: consider changing IP or stopping script.")
+        time.sleep(cd)
+        return False
+
+    # ===============================================
+    # VARNISH → medium cooldown
+    # ===============================================
+    if reason == "varnish":
+        cd = random.uniform(*COOLDOWN_VARNISH)
+        print(f"🧊 Varnish/cache error. Cooling down for {int(cd)}s...")
+        time.sleep(cd)
+        return False
+
+    # ===============================================
+    # CAPTCHA → short cooldown (or manual)
+    # ===============================================
+    if reason == "captcha":
+        if CAPTCHA_REQUIRE_ENTER:
+            print("Solve the captcha in browser.")
+            input("Press ENTER after solving...")
+        else:
+            print("🧩 CAPTCHA detected → auto cooldown")
+
+        cd = random.uniform(*COOLDOWN_AFTER_SOLVE)
+        print(f"⏳ Cooling down for {int(cd)}s...")
+        time.sleep(cd)
+
+        # 🔁 re-check after cooldown / solve
+        reason2 = detect_block_reason(driver, context)
+
+        if reason2 == "captcha":
+            print("⚠️ Still captcha → escalating to long cooldown...")
+            cd = random.uniform(*COOLDOWN_RATE_LIMIT)
+            print(f"⏳ Cooling down for {int(cd)}s...")
+            time.sleep(cd)
+            return False
+
+        if reason2 in ("hard_block", "varnish"):
+            print("⚠️ Escalated to stronger block → long cooldown...")
+            cd = random.uniform(*COOLDOWN_RATE_LIMIT)
+            print(f"⏳ Cooling down for {int(cd)}s...")
+            time.sleep(cd)
+            return False
+
+        print("✅ CAPTCHA cleared.")
+        return True
+
+    return True
 
 def safe_get(driver, url: str, context: str, retries=GET_RETRIES) -> bool:
     for attempt in range(1, retries + 1):
@@ -551,18 +659,16 @@ def open_detail_in_new_tab(driver, url: str) -> bool:
         if len(driver.window_handles) <= before:
             log_error(f"Tab did not open for {url}")
             return False
-
+        
         # switch to new tab
         driver.switch_to.window(driver.window_handles[-1])
+        # simulate reading behavior
+        #driver.execute_script("window.scrollBy(0, 400);")
+        #time.sleep(random.uniform(0.8, 1.5))
 
-        # keep crawl2_0 pacing
+        #driver.execute_script("window.scrollBy(0, 600);")
+        #time.sleep(random.uniform(1.0, 2.0))
         time.sleep(SLEEP_AFTER_OPEN_DETAIL)
-
-        # ✅ IMPORTANT: use detail-context block handling
-        # Isws edw na valw reset tou hard block flag, giati an to detect_block_reason 
-        # vrei hard block, tote to handle_block tha kanei cooldown kai meta tha prepei 
-        # na kanoume reset to flag gia na min kanei cooldown se kathe detail page meta 
-        # apo hard block
         return True
 
     except WebDriverException as e:
@@ -622,27 +728,63 @@ def crawl_one_municipality(driver, sale_url: str, max_pages=None,start_page_url:
         urls = [u for u in urls if not (u in seen or seen.add(u))]
 
         print(f"Found {len(urls)} listing URLs")
-
+        blocked = False
+        empty_streak =0
         for url in urls:
-            print("➡ Opening:", url)
 
-            ok = open_detail_in_new_tab(driver, url)
-            if not ok:
-                check = detect_block_reason(driver, context="listing")
-                # if we got hard-block inside detail, we already cooled down; rebuild driver + return to listing page URL
-                if check == "hard_block" or check == "varnish":
-                    driver = reset_driver(driver)
-                    safe_get(driver, current_listing_url, context="listing")
+            print("➡ Opening:", url)
+            time.sleep(random.uniform(0.8, 2.2))
+            tab_ok = open_detail_in_new_tab(driver, url)
+
+            if not tab_ok:
                 jitter(JITTER_SHORT)
                 continue
 
             try:
                 details = extract_details(driver)
-                # CSV
-                append_row_csv(OUTPUT_FILE, details)
-                # DB
-                item = IdealistaItem(**details)
-                PIPELINE.process_item(item, DummySpider())
+
+                if not is_valid_listing(details):
+                    print("🚨 Suspicious empty listing → possible block")
+                    empty_streak += 1
+                    if empty_streak == 1:
+                        print("⚠️ First empty listing detected")
+                    # NOW (and only now) do expensive detection
+                    if empty_streak >= 2:  # require 2 empty listings in a row to reduce false positives
+                        print("🚨 Confirmed block pattern (2 empty listings)")
+                        check = detect_block_reason(driver, context="detail")
+
+                        if check in ("hard_block", "varnish", "captcha"):
+                            print(f"🛑 Confirmed block ({check}) after empty scrape")
+
+                            ok = handle_block(driver, driver.current_url, context="detail")
+
+                            if not ok:
+                                print("🔄 Resetting driver after block...")
+                                driver = reset_driver(driver)
+                                safe_get(driver, current_listing_url, context="listing")
+                                time.sleep(random.uniform(10, 20))
+                            blocked = True
+
+                            # close tab safely
+                            try:
+                                driver.close()
+                                driver.switch_to.window(driver.window_handles[0])
+                            except:
+                                pass
+
+                            break   # 🔴 STOP processing this page
+
+                        else:
+                            # rare case: legit listing missing data
+                            print("⚠️ Empty listing but no block detected")
+
+                # only save if valid
+                else:
+                    empty_streak = 0  # reset empty streak
+                    append_row_csv(OUTPUT_FILE, details)
+
+                    item = IdealistaItem(**details)
+                    PIPELINE.process_item(item, DummySpider())
 
             except Exception as e:
                 log_error(f"Detail scrape failed for {url} :: {e}")
@@ -650,14 +792,20 @@ def crawl_one_municipality(driver, sale_url: str, max_pages=None,start_page_url:
             finally:
                 # always close and return to main tab
                 try:
+                    # simulate "finishing reading"
+                    time.sleep(random.uniform(1.5, 3.5))
                     driver.close()
                     driver.switch_to.window(driver.window_handles[0])
                 except:
                     pass
-
             time.sleep(SLEEP_BETWEEN_DETAILS)
             jitter(JITTER_SHORT)
-
+        
+        if blocked:
+            print("🔁 Block handled → restarting same page safely...")
+            time.sleep(random.uniform(5, 10))
+            continue   # 🔴 restart while loop, DO NOT paginate
+        
         if max_pages is not None and page >= max_pages:
             break
 
