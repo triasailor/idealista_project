@@ -24,9 +24,8 @@ Supports:
 
 # 🧰 Installation (Windows)
 
-## 1. Clone repository
-
 ``` Windows Powershell
+## 1. Clone repository
 git clone https://github.com/triasailor/idealista_project.git
 cd idealista_project
 
@@ -93,7 +92,7 @@ Hardcode in idealista_pipe/idealista_pipe/crawl_final.py
 MACHINE_PATH = os.path.join(PROJECT_ROOT, "machineX")
 where X= 1,2,3, or 4 based on your team plan!
 Each machine works with different input data so it's important not 
-to scrape the same things! So talk with your teammate before scraping!
+to scrape the same things
 
 ### 6. Running the scraper
 
